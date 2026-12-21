@@ -1,0 +1,77 @@
+name: Build 102Store APK Only (v2.0.1)
+
+on:
+  push:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-102-store-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-store:
+    name: Test & Build 102Store Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Auto-extract 102-Android-App-4-Store-v2.0.1.zip if uploaded as ZIP
+        run: |
+          ZIP_FILE=$(ls -1t 102-Android-App-*-Store-*.zip 2>/dev/null | head -n 1 || true)
+          if [ ! -f settings.gradle.kts ] && [ -n "$ZIP_FILE" ]; then
+            echo "Extracting $ZIP_FILE ..."
+            unzip -o -q "$ZIP_FILE" -x ".github/*"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Run Core Unit Tests
+        run: gradle :core:model:test --stacktrace
+
+      - name: Assemble 102Store Debug APK & Lint
+        env:
+          ANDROID_API_BASE_URL: ${{ vars.ANDROID_STAGING_API_URL }}
+        run: gradle :app-store:assembleDebug :app-store:lintDebug --stacktrace
+
+      - name: Package APK, SHA256SUMS & Manifest
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          VNAME=$(grep '^APP_VERSION_NAME=' gradle.properties | cut -d= -f2 | tr -d '\r')
+          VCODE=$(grep '^APP_VERSION_CODE=' gradle.properties | cut -d= -f2 | tr -d '\r')
+          APK=$(find "app-store/build/outputs/apk/debug" -name "*.apk" | head -n 1)
+          test -n "$APK"
+          mkdir -p "dist/store"
+          OUT_APK="dist/store/102-store-v${VNAME}-build${VCODE}-debug.apk"
+          cp "$APK" "$OUT_APK"
+          APK_SHA=$(sha256sum "$OUT_APK" | awk '{print $1}')
+          sha256sum "$OUT_APK" > "dist/store/SHA256SUMS.txt"
+          jq -n \
+            --arg app "store" \
+            --arg variant "debug" \
+            --arg versionName "$VNAME" \
+            --argjson versionCode "$VCODE" \
+            --arg commit "$COMMIT_SHA" \
+            --arg sha256 "$APK_SHA" \
+            --arg file "$(basename "$OUT_APK")" \
+            '{app:$app, variant:$variant, versionName:$versionName, versionCode:$versionCode, commit:$commit, sha256:$sha256, file:$file}' \
+            > "dist/store/manifest.json"
+          jq empty "dist/store/manifest.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-store-debug
+          path: dist/store/
+          retention-days: 14
